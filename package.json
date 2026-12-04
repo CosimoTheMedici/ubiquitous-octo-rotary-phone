@@ -1,0 +1,23 @@
+{
+  "name": "refours-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Refours System of Production (Wheat or Maize) - API server",
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "seed": "node src/seed.js",
+    "seed:empty": "node src/seed.js --empty",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^18.0.10",
+    "express": "^4.19.2",
+    "express-session": "^1.18.0",
+    "mysql2": "^3.11.0"
+  }
+}
