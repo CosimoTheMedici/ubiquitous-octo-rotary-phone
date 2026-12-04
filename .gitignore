@@ -53,3 +53,4 @@ desktop.ini
 tmp/
 .env.example
 test/
+.qodo

@@ -81,16 +81,16 @@ function createApp() {
     })),
   );
   api.use((req, res) => res.status(404).json({ error: "Not found" }));
-  app.use("/api", api);
-
   app.get("/api/health", (req, res) => {
     res.json({
       status: "ok",
-      app: "kkkkkk Shop Management System",
+      app: "Refours Shop Management System",
       timestamp: new Date().toISOString(),
       env: process.env.NODE_ENV,
     });
   });
+
+  app.use("/api", api);
 
   // static client build (single-page app fallback)
   const dist = path.resolve(__dirname, "../../client/dist");
