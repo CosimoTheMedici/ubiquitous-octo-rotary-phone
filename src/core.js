@@ -15,12 +15,14 @@
  */
 const crypto = require('crypto');
 const mysql = require('mysql2/promise');
-const { T, TRIGGERS } = require('./schema');
+const { T, TRIGGERS, MIGRATIONS } = require('./schema');
 
 const TZ_OFFSET_HOURS = 3; // East Africa Time
 
 class AcctError extends Error { constructor(m) { super(m); this.name = 'AcctError'; } }
 class SoDError extends AcctError { constructor(m) { super(m); this.name = 'SoDError'; } }
+/** super users (role owner, or the super flag) may override control rules with a recorded reason */
+const isSuper = u => !!u && (u.role === 'owner' || Number(u.super) === 1);
 
 // ---------- helpers ----------
 const CLOCK = { t: null }; // tests/seeding can pin the clock: CLOCK.t = 'YYYY-MM-DD HH:MM:SS'
@@ -77,7 +79,7 @@ let POOL = null;
 function dbConfig(overrides = {}) {
   return {
     host: process.env.DB_HOST || '127.0.0.1', port: Number(process.env.DB_PORT || 3306),
-    user: process.env.DB_USER || 'refours', password: process.env.DB_PASSWORD,
+    user: process.env.DB_USER || 'refours', password: process.env.DB_PASSWORD || 'refours_pw',
     database: process.env.DB_NAME || 'refours', ...overrides,
   };
 }
@@ -101,8 +103,11 @@ async function tx(db, fn) {
   try {
     const r = await fn();
     await db.conn.query('COMMIT');
+    const after = db.afterCommit || []; db.afterCommit = [];
+    for (const f of after) { try { f(); } catch (_) { /* post-commit hooks must not fail the request */ } }
     return r;
   } catch (e) {
+    db.afterCommit = [];
     try { await db.conn.query('ROLLBACK'); } catch (_) { /* ignore */ }
     throw e;
   } finally { db.inTx = false; }
@@ -117,11 +122,13 @@ const DEFAULT_SETTINGS = {
   paye_bands: JSON.stringify([[24000, 10], [32333, 25], [500000, 30], [800000, 32.5], [null, 35]]),
   personal_relief: '2400.00', nssf_rate: '6', nssf_lel: '9000', nssf_uel: '108000',
   shif_rate: '2.75', shif_min: '300', housing_rate: '1.5',
-  stale_days: '7', large_journal: '500000.00',
+  stale_days: '7', large_journal: '500000.00', company_pin: 'P000000000A', company_address: 'P.O. Box 100, Nakuru, Kenya',
 };
 async function initDb(db) {
   for (const s of T) await db.run(s);
-  //for (const s of TRIGGERS) await db.run(s);
+  for (const s of MIGRATIONS) { try { await db.run(s); } catch (_) { /* already applied */ } }
+  for (const s of TRIGGERS) await db.run(s);
+  for (const n of ['CHAIN_AUDIT', 'CHAIN_JOURNAL']) await db.run('INSERT IGNORE INTO counters(name,value) VALUES(?,0)', [n]);
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) await db.run('INSERT IGNORE INTO settings(skey,value) VALUES(?,?)', [k, v]);
 }
 /** drop every table (used by seed/tests only) */
@@ -149,10 +156,19 @@ async function nextNo(db, name, prefix, width = 5) {
   });
 }
 
+/** serialise writers of a hash chain: lock one fixed row (avoids gap-lock deadlocks on 'ORDER BY id DESC ... FOR UPDATE') */
+async function chainLock(db, name) {
+  if ((await db.val('SELECT value FROM counters WHERE name=? FOR UPDATE', [name])) === null) {
+    await db.run('INSERT IGNORE INTO counters(name,value) VALUES(?,0)', [name]); // normally pre-created by initDb
+    await db.val('SELECT value FROM counters WHERE name=? FOR UPDATE', [name]);
+  }
+}
+
 // ---------- audit log (hash chained) ----------
 const logHash = (prev, ts, usr, action, entity, entityId, detail) => sha(prev, ts, usr, action, entity, entityId, detail);
 async function audit(db, user, action, entity = '', entityId = '', detail = null) {
   return tx(db, async () => {
+    await chainLock(db, 'CHAIN_AUDIT');
     const prev = (await db.val('SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1 FOR UPDATE')) || 'GENESIS';
     const ts = now();
     const d = stableJson(detail || {});
@@ -198,6 +214,7 @@ async function postJournal(db, date, memo, lines, sourceType, sourceId, createdB
       if (!a.active) throw new AcctError(`Account ${c} is inactive`);
       accs.push(a);
     }
+    await chainLock(db, 'CHAIN_JOURNAL');
     const prev = (await db.val('SELECT hash FROM journals ORDER BY id DESC LIMIT 1 FOR UPDATE')) || 'GENESIS';
     const no = await nextNo(db, 'JNL', null);
     const ts = now();
@@ -245,8 +262,11 @@ async function issueValue(db, itemId, qty) {
   return roundHalfUp(sv * qty / sq);
 }
 
+/** run fn once the outermost transaction commits (immediately when not in one) */
+function afterCommit(db, fn) { if (db.inTx) (db.afterCommit = db.afterCommit || []).push(fn); else fn(); }
+
 module.exports = {
-  AcctError, SoDError, CLOCK, now, today, roundHalfUp, toCents, mul, pctOf, fmt, fmtq, sha, stableJson,
+  afterCommit, isSuper, AcctError, SoDError, CLOCK, now, today, roundHalfUp, toCents, mul, pctOf, fmt, fmtq, sha, stableJson,
   Db, getPool, closePool, withDb, tx, dbConfig, DEFAULT_SETTINGS, initDb, dropAll, setting, moneySetting, nextNo,
   logHash, audit, acct, ensurePeriod, journalHash, postJournal, reverseJournal, stock, stockMove, issueValue,
 };

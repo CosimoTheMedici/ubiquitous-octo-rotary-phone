@@ -9,9 +9,9 @@ module.exports = function (api) {
     rows: rowsOf(await req.db.all('SELECT p.*, (SELECT COUNT(*) FROM journals j WHERE j.period=p.period) AS n FROM periods p ORDER BY period DESC')),
   })));
   const per = p => { if (!/^\d{4}-\d{2}$/.test(p)) throw new HttpError(400, 'Period must be YYYY-MM'); return p; };
-  api.post('/periods/:period/close', any(async (req) => { await S().closePeriod(req.db, req.user, per(req.params.period)); return { ok: true, period: req.params.period, status: 'closed' }; }));
+  api.post('/periods/:period/close', any(async (req) => { await S().closePeriod(req.db, req.user, per(req.params.period), { override_reason: str((req.body || {}).override_reason) }); return { ok: true, period: req.params.period, status: 'closed' }; }));
   api.post('/periods/:period/reopen', any(async (req) => {
-    await S().reopenPeriod(req.db, req.user, per(req.params.period), str((req.body || {}).reason));
+    await S().reopenPeriod(req.db, req.user, per(req.params.period), str((req.body || {}).reason), { override_reason: str((req.body || {}).override_reason) });
     return { ok: true, period: req.params.period, status: 'open' };
   }));
 
@@ -28,7 +28,7 @@ module.exports = function (api) {
       const v = String(b[k]).trim(), old = await core.setting(db, k);
       if (v === old) continue;
       if (k === 'paye_bands') { try { JSON.parse(v); } catch (_) { throw new core.AcctError('paye_bands must be valid JSON'); } }
-      else if (k !== 'company' && k !== 'currency' && (v === '' || !Number.isFinite(Number(v)))) throw new core.AcctError(`${k} must be a number`);
+      else if (!['company', 'currency', 'company_pin', 'company_address'].includes(k) && (v === '' || !Number.isFinite(Number(v)))) throw new core.AcctError(`${k} must be a number`);
       ch[k] = [old, v];
       await db.run('REPLACE INTO settings(skey,value) VALUES(?,?)', [k, v]);
     }
