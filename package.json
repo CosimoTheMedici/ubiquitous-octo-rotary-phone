@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node src/server.js",
     "seed": "node src/seed.js",
+    "seed:integrations": "node src/seed-integrations.js",
     "seed:empty": "node src/seed.js --empty",
     "test": "node --test test/*.test.js"
   },

@@ -10,7 +10,7 @@ const TABLES = { bill: 'bills', sale: 'sales', payment: 'payments', run: 'produc
   depn: 'depn_runs', asset: 'assets', mj: 'manual_journals' };
 const ASSET_CLASSES = { plant: ['1500', '1510', '5500', 'Plant and machinery'],
   vehicles: ['1520', '1530', '6300', 'Motor vehicles'], office: ['1540', '1550', '6310', 'Office equipment'] };
-const BANKS = ['1000', '1010'];
+const BANKS = ['1000', '1010', '1020']; // cash, bank, M-Pesa clearing
 
 const U = user => user.username;
 const sum = (a, f = x => x) => a.reduce((s, x) => s + Number(f(x)), 0);
@@ -34,11 +34,32 @@ function due(date, days) {
 }
 
 // ---------------- maker-checker ----------------
-async function checkApprover(db, doc, user, amount = 0) {
-  if (!['accountant', 'manager'].includes(user.role)) throw new SoDError('Only an accountant or manager can approve and post');
-  if (doc.created_by === U(user)) throw new SoDError('Segregation of duties: you cannot approve a transaction you created');
-  if (amount > await moneySetting(db, 'approval_limit') && user.role !== 'manager')
-    throw new SoDError(`Amount ${fmt(amount)} exceeds your approval limit; a manager must approve`);
+const APPROVER_ROLES = ['accountant', 'manager', 'owner'];
+/**
+ * Control violations stop everybody except a super user, who may proceed by giving a reason (10+ characters).
+ * Every override is written to the `overrides` table and the audit chain, and shows up in internal audit test A-06.
+ */
+async function needOverride(db, user, ctx, violations, action, entity, entityId) {
+  if (!violations.length) return;
+  if (!C.isSuper(user)) throw new SoDError(violations[0][1]);
+  const reason = String((ctx && ctx.override_reason) || '').trim();
+  if (reason.length < 10) {
+    const e = new SoDError(`${violations.map(v => v[1]).join('; ')}. You have super rights: resend with an override reason (at least 10 characters) to proceed.`);
+    e.overridable = true;
+    throw e;
+  }
+  for (const [rule, msg] of violations) {
+    await db.run('INSERT INTO overrides(ts,usr,action,entity,entity_id,rule,reason) VALUES(?,?,?,?,?,?,?)', [now(), U(user), action, entity, String(entityId), rule, reason]);
+    await audit(db, U(user), 'control.override', entity, entityId, { rule, message: msg, reason });
+  }
+}
+async function checkApprover(db, doc, user, amount = 0, ctx = {}, entity = '') {
+  const v = [];
+  if (!APPROVER_ROLES.includes(user.role)) v.push(['role', 'Only an accountant or manager can approve and post']);
+  if (doc.created_by === U(user)) v.push(['sod', 'Segregation of duties: you cannot approve a transaction you created']);
+  if (amount > await moneySetting(db, 'approval_limit') && !['manager', 'owner'].includes(user.role))
+    v.push(['limit', `Amount ${fmt(amount)} exceeds your approval limit; a manager must approve`]);
+  await needOverride(db, user, ctx, v, 'approve', entity, doc.id);
 }
 async function getDoc(db, kind, id) {
   if (!TABLES[kind]) throw new AcctError('Unknown document type');
@@ -46,21 +67,21 @@ async function getDoc(db, kind, id) {
   if (!d) throw new AcctError('Document not found');
   return d;
 }
-async function approve(db, kind, id, user) {
+async function approve(db, kind, id, user, ctx = {}) {
   return tx(db, async () => {
     const d = await getDoc(db, kind, id);
     if (d.status !== 'pending') throw new AcctError(`Document is ${d.status}, not pending`);
-    await checkApprover(db, d, user, await docAmount(db, kind, d));
+    await checkApprover(db, d, user, await docAmount(db, kind, d), ctx, TABLES[kind]);
     const jid = await POSTERS[kind](db, d, user);
     await db.run(`UPDATE ${TABLES[kind]} SET status='posted', approved_by=?, approved_at=?, journal_id=? WHERE id=?`, [U(user), now(), jid, id]);
     await audit(db, U(user), `${kind}.approve`, TABLES[kind], id, { journal: jid });
   });
 }
-async function reject(db, kind, id, user, reason) {
+async function reject(db, kind, id, user, reason, ctx = {}) {
   return tx(db, async () => {
     const d = await getDoc(db, kind, id);
     if (d.status !== 'pending') throw new AcctError('Only pending documents can be rejected');
-    if (!['accountant', 'manager'].includes(user.role)) throw new SoDError('Only an accountant or manager can reject');
+    if (!APPROVER_ROLES.includes(user.role)) await needOverride(db, user, ctx, [['role', 'Only an accountant or manager can reject']], 'reject', TABLES[kind], id);
     if (!String(reason || '').trim()) throw new AcctError('A reason is required');
     await db.run(`UPDATE ${TABLES[kind]} SET status='rejected', note=? WHERE id=?`, [reason, id]);
     await audit(db, U(user), `${kind}.reject`, TABLES[kind], id, { reason });
@@ -75,10 +96,10 @@ async function docAmount(db, kind, d) {
   return 0;
 }
 /** Reverse a posted document (new reversing journal + reversing stock moves); original stays visible. */
-async function voidDoc(db, kind, id, user, reason) {
+async function voidDoc(db, kind, id, user, reason, ctx = {}) {
   return tx(db, async () => {
     const d = await getDoc(db, kind, id);
-    if (!['accountant', 'manager'].includes(user.role)) throw new SoDError('Only an accountant or manager can void');
+    if (!APPROVER_ROLES.includes(user.role)) await needOverride(db, user, ctx, [['role', 'Only an accountant or manager can void']], 'void', TABLES[kind], id);
     if (d.status !== 'posted') throw new AcctError('Only posted documents can be voided');
     if (!String(reason || '').trim()) throw new AcctError('A reason is required');
     if (kind === 'bill' && await db.get("SELECT 1 AS x FROM payments WHERE kind='supplier' AND doc_id=? AND status='posted'", [id]))
@@ -316,8 +337,9 @@ function calcPayroll(s, gross) {
     if (rem <= 0) break;
     lower = top;
   }
-  const paye = Math.max(0, q(tax) - toCents(s.personal_relief));
-  return { nssf_ee: nssf, nssf_er: nssf, shif, housing_ee: housing, housing_er: housing, taxable, paye, net: gross - nssf - shif - housing - paye };
+  const charged = q(tax), relief = Math.min(charged, toCents(s.personal_relief));
+  const paye = charged - relief;
+  return { nssf_ee: nssf, nssf_er: nssf, shif, housing_ee: housing, housing_er: housing, taxable, tax_charged: charged, relief, paye, net: gross - nssf - shif - housing - paye };
 }
 async function settingsDict(db) {
   const o = {};
@@ -334,8 +356,8 @@ async function createPayroll(db, user, period) {
     for (const e of emps) {
       const g = Number(e.basic) + Number(e.allowances);
       const c = calcPayroll(s, g);
-      await db.run('INSERT INTO payroll_lines(run_id,employee_id,dept,gross,nssf_ee,nssf_er,shif,housing_ee,housing_er,taxable,paye,net) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-        [rid, e.id, e.dept, g, c.nssf_ee, c.nssf_er, c.shif, c.housing_ee, c.housing_er, c.taxable, c.paye, c.net]);
+      await db.run('INSERT INTO payroll_lines(run_id,employee_id,dept,gross,nssf_ee,nssf_er,shif,housing_ee,housing_er,taxable,paye,net,basic,allowances,tax_charged,relief) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [rid, e.id, e.dept, g, c.nssf_ee, c.nssf_er, c.shif, c.housing_ee, c.housing_er, c.taxable, c.paye, c.net, Number(e.basic), Number(e.allowances), c.tax_charged, c.relief]);
     }
     return rid;
   });
@@ -425,9 +447,9 @@ async function postMj(db, m, user) {
 const POSTERS = { bill: postBill, sale: postSale, payment: postPayment, run: postRun, payroll: postPayroll, depn: postDepn, asset: postAsset, mj: postMj };
 
 // ---------------- periods ----------------
-async function closePeriod(db, user, period) {
+async function closePeriod(db, user, period, ctx = {}) {
   return tx(db, async () => {
-    if (!['accountant', 'manager'].includes(user.role)) throw new SoDError('Only an accountant or manager can close a period');
+    if (!APPROVER_ROLES.includes(user.role)) await needOverride(db, user, ctx, [['role', 'Only an accountant or manager can close a period']], 'period.close', 'periods', period);
     await ensurePeriod(db, period);
     let pend = Number(await db.val("SELECT COUNT(*) FROM (SELECT date AS d, status FROM bills UNION ALL SELECT date, status FROM sales UNION ALL SELECT date, status FROM payments "
       + "UNION ALL SELECT date, status FROM production_runs UNION ALL SELECT date, status FROM manual_journals) t WHERE status='pending' AND SUBSTRING(d,1,7)<=?", [period]));
@@ -437,9 +459,9 @@ async function closePeriod(db, user, period) {
     await audit(db, U(user), 'period.close', 'periods', period);
   });
 }
-async function reopenPeriod(db, user, period, reason) {
+async function reopenPeriod(db, user, period, reason, ctx = {}) {
   return tx(db, async () => {
-    if (user.role !== 'manager') throw new SoDError('Only a manager can reopen a closed period');
+    if (!['manager', 'owner'].includes(user.role)) await needOverride(db, user, ctx, [['role', 'Only a manager can reopen a closed period']], 'period.reopen', 'periods', period);
     if (!String(reason || '').trim()) throw new AcctError('A reason is required to reopen a period');
     await db.run("UPDATE periods SET status='open' WHERE period=?", [period]);
     await audit(db, U(user), 'period.reopen', 'periods', period, { reason });
@@ -447,7 +469,7 @@ async function reopenPeriod(db, user, period, reason) {
 }
 
 module.exports = {
-  TABLES, ASSET_CLASSES, BANKS, POSTERS, decMul, vatRate, newDoc, checkApprover, getDoc, approve, reject, docAmount,
+  needOverride, TABLES, ASSET_CLASSES, BANKS, POSTERS, decMul, vatRate, newDoc, checkApprover, getDoc, approve, reject, docAmount,
   voidDoc, void: voidDoc, reverse: voidDoc,
   createBill, postBill, createSale, postSale, outstanding, createPayment, postPayment,
   createRun, allocate, costRun, postRun, calcPayroll, settingsDict, createPayroll, postPayroll,

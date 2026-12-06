@@ -132,7 +132,7 @@ async function buildForm(db, kind, pk) {
     }
     return [{ name: 'pk', label: 'Payment type', type: 'select', required: true, default: pk, options: [['receipt', 'Customer receipt'], ['supplier', 'Supplier payment'], ['other', 'Other payment (e.g. PAYE, NSSF, salaries)']] },
       ...f, { name: 'date', label: 'Date', type: 'date', required: true, default: td }, { name: 'amount', label: 'Amount KES', type: 'number', required: true },
-      { name: 'bank', label: 'Cash / bank', type: 'select', required: true, options: [['1010', 'Bank'], ['1000', 'Cash']] }, { name: 'ref', label: 'Reference (cheque/EFT/M-Pesa)', type: 'text' }];
+      { name: 'bank', label: 'Cash / bank', type: 'select', required: true, options: [['1010', 'Bank'], ['1000', 'Cash'], ['1020', 'M-Pesa']] }, { name: 'ref', label: 'Reference (cheque/EFT/M-Pesa)', type: 'text' }];
   }
   throw new HttpError(404, 'Unknown document type');
 }
@@ -209,19 +209,22 @@ module.exports = function (api) {
     }
     const trail = (await db.all('SELECT ts, usr, action, detail FROM audit_log WHERE entity=? AND entity_id=? ORDER BY id', [TABLES[kind], String(req.params.id)]))
       .map(r => ({ ts: r.ts, user: r.usr, action: r.action, detail: r.detail }));
-    const canAct = CHECKERS.includes(req.user.role);
+    const canAct = CHECKERS.includes(req.user.role) || require('../lib').isSuper(req.user);
     return {
       kind, kind_title: KINDS[kind][0], title: docNo(d), doc: d, fields: P, lines: X, journal, trail,
-      actions: { approve: canAct && d.status === 'pending' && d.created_by !== req.user.username, reject: canAct && d.status === 'pending', reverse: canAct && d.status === 'posted' },
+      actions: { approve: canAct && d.status === 'pending' && (d.created_by !== req.user.username || require('../lib').isSuper(req.user)), reject: canAct && d.status === 'pending', reverse: canAct && d.status === 'posted' },
     };
   }));
 
   const act = (name) => h(async (req) => {
     const kind = checkKind(req.params.kind), id = int(req.params.id), SV = S(), b = req.body || {};
-    if (name === 'approve') await SV.approve(req.db, kind, id, req.user);
-    else if (name === 'reject') await SV.reject(req.db, kind, id, req.user, str(b.reason));
-    else await SV.void(req.db, kind, id, req.user, str(b.memo || b.reason));
+    const ctx = { override_reason: str(b.override_reason) };
+    if (name === 'approve') await SV.approve(req.db, kind, id, req.user, ctx);
+    else if (name === 'reject') await SV.reject(req.db, kind, id, req.user, str(b.reason), ctx);
+    else await SV.void(req.db, kind, id, req.user, str(b.memo || b.reason), ctx);
     const d = await req.db.get(`SELECT * FROM ${TABLES[kind]} WHERE id=?`, [id]);
+    // let integrations react (eTIMS submission, webhooks...); runs inside the same transaction, never throws
+    await require('../integrations/core').onDocEvent(req.db, { event: name === 'approve' ? 'approved' : name === 'reject' ? 'rejected' : 'reversed', kind, id, status: d.status, user: req.user.username });
     return { id, status: d.status };
   }, true);
   api.post('/docs/:kind/:id/approve', act('approve'));

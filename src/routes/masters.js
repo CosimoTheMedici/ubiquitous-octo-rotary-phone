@@ -24,7 +24,7 @@ const MASTERS = {
     columns: [T('code', 'Code', 't'), T('name', 'Name', 't'), T('grain', 'Grain', 't'), T('kind', 'Kind', 't'), T('vat_code', 'VAT', 't'), T('std_price', 'Std price /kg', 'm'), T('std_yield', 'Std yield %', 'p')],
     create: [['code', 't', true], ['name', 't', true], ['kind', 't', true], ['grain', 't'], ['vat_code', 't'], ['std_price', 'm'], ['std_yield', 'n'], ['inv_account', 'acct'], ['sales_account', 'acct'], ['cogs_account', 'acct']],
     update: [['std_price', 'm'], ['std_yield', 'n'], ['vat_code', 't']] },
-  users: { table: 'users', order: 'id', read: ['admin'], write: ['admin'],
+  users: { table: 'users', order: 'id', read: [], write: [],
     columns: [T('username', 'Username', 't'), T('full_name', 'Name', 't'), T('role', 'Role', 't'), T('active', 'Active', 'n0'), T('locked', 'Locked', 'n0'), T('failed', 'Failed logins', 'n0')],
     select: 'id, username, full_name, role, active, locked, failed' },
 };

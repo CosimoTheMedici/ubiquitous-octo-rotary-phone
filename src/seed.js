@@ -11,6 +11,7 @@ const { AcctError, CLOCK, toCents, stock } = C;
 const COA = [ // code, name, type, grp, cf, control
   ["1000", "Cash on hand", "asset", "Cash and cash equivalents", "cash", ""],
   ["1010", "Bank - main current account", "asset", "Cash and cash equivalents", "cash", ""],
+  ["1020", "M-Pesa collection account (clearing)", "asset", "Cash and cash equivalents", "cash", ""],
   ["1100", "Trade receivables", "asset", "Trade and other receivables", "wc", "AR"],
   ["1150", "VAT recoverable (input VAT)", "asset", "Trade and other receivables", "wc", ""],
   ["1300", "Prepayments", "asset", "Trade and other receivables", "wc", ""],
@@ -97,11 +98,13 @@ async function build(db) {
   await C.dropAll(db);
   await C.initDb(db);
   for (const r of COA) await db.run('INSERT INTO accounts(code,name,type,grp,cf,control) VALUES(?,?,?,?,?,?)', r);
+  await db.run("INSERT INTO bank_accounts(name,bank,account_no,currency,gl_account_id,format) SELECT 'Main current account','Demo Bank Kenya','0123456789','KES',id,'csv' FROM accounts WHERE code='1010'");
   const hash = bcrypt.hashSync(PW, 10);
   for (const [u, n, r] of [['admin', 'System Administrator', 'admin'], ['clerk1', 'Wanjiru Kamau (Accounts Clerk)', 'clerk'],
     ['clerk2', 'Otieno Odhiambo (Stores/Sales Clerk)', 'clerk'], ['acct1', 'Faith Mutua (Accountant)', 'accountant'],
-    ['mgr1', 'Daniel Kiprop (Finance Manager)', 'manager'], ['auditor1', 'Grace Njeri (Internal Auditor)', 'auditor']])
-    await db.run('INSERT INTO users(username,full_name,pw_hash,role) VALUES(?,?,?,?)', [u, n, hash, r]);
+    ['mgr1', 'Daniel Kiprop (Finance Manager)', 'manager'], ['auditor1', 'Grace Njeri (Internal Auditor)', 'auditor'],
+    ['owner1', 'Michael Ngaru (Owner)', 'owner'], ['hr1', 'Mercy Atieno (HR Officer)', 'hr']])
+    await db.run('INSERT INTO users(username,full_name,pw_hash,role,super,created_at,created_by) VALUES(?,?,?,?,?,?,?)', [u, n, hash, r, r === 'owner' ? 1 : 0, '2026-08-01 08:00:00', 'seed']);
   const A = async c => db.val('SELECT id FROM accounts WHERE code=?', [c]);
   for (const [code, name, kind, inv, sal, cogs, vat, price, y, grain] of [
     ['WHT', 'Wheat grain', 'raw', '1200', null, null, 'Z', 5500, 0, 'wheat'],
@@ -126,6 +129,14 @@ async function build(db) {
   for (const [n, d, b, al] of [['Peter Mwangi', 'production', 52000, 8000], ['Joseph Kariuki', 'production', 48000, 6000], ['Hassan Abdi', 'production', 45000, 5000],
     ['Lucy Wambui', 'admin', 95000, 15000], ['Samuel Ochieng', 'admin', 78000, 10000], ['Esther Chebet', 'production', 60000, 8000]])
     await db.run('INSERT INTO employees(no,name,kra_pin,dept,basic,allowances) VALUES(?,?,?,?,?,?)', [`E${String(i).padStart(3, '0')}`, n, `A00${i++}234567Z`, d, b * 100, al * 100]);
+  const prof = [['Miller (Line 1)', '2019-03-04', 'permanent', null, '1988-11-14'], ['Packer', '2021-06-01', 'permanent', null, '1992-02-03'],
+    ['Store hand', '2025-11-15', 'contract', '2026-12-31', '1995-12-09'], ['Finance & Admin Executive', '2018-01-15', 'permanent', null, '1985-05-21'],
+    ['Sales Executive', '2022-09-12', 'permanent', null, '1990-12-30'], ['Production Supervisor', '2020-02-03', 'permanent', null, '1987-08-17']];
+  for (let k = 0; k < 6; k++) {
+    const no = `E${String(k + 1).padStart(3, '0')}`;
+    await db.run('UPDATE employees SET job_title=?, hire_date=?, contract_type=?, contract_end=?, dob=?, national_id=?, nssf_no=?, shif_no=?, bank_name=?, bank_account=?, phone=?, email=?, kin_name=?, kin_phone=? WHERE no=?',
+      [prof[k][0], prof[k][1], prof[k][2], prof[k][3], prof[k][4], `2${k}345${k}78`, `NSSF${100200 + k}`, `SHA${500300 + k}`, 'Demo Bank Kenya', `0100200${k}00`, `07110000${k}${k}`, `${no.toLowerCase()}@example.co.ke`, 'Next of kin', `07220000${k}${k}`, no]);
+  }
 }
 
 async function runDemo(db) {
@@ -304,6 +315,7 @@ async function runDemo(db) {
     s = await S.createSale(db, clerk2, await cid('C003'), d, await iid('FLR'), 15_000, 10200);
     if (!(await tryOk('sale', s, d, '14:00:00'))) break;
   }
+  await seedHr(db, U);
   // illustrative budget: actual monthly P&L +/- noise
   CLOCK.t = null;
   const net = {};
@@ -316,6 +328,34 @@ async function runDemo(db) {
       if (amt) await db.run('REPLACE INTO budgets(account_id,period,amount) VALUES(?,?,?)', [a.id, p, Math.trunc(amt)]);
     }
   }
+}
+
+/** HR demo data: staff logins, leave, a pending pay change, and one logged super-user override. */
+async function seedHr(db, U) {
+  const hash = bcrypt.hashSync(PW, 10);
+  const emps = await db.all('SELECT id, no, name FROM employees ORDER BY no');
+  for (const e of emps)
+    await db.run('INSERT INTO users(username,full_name,pw_hash,role,employee_id,created_at,created_by) VALUES(?,?,?,?,?,?,?)', [e.no.toLowerCase(), e.name, hash, 'employee', e.id, '2026-08-01 08:30:00', 'hr1']);
+  for (const [c, n, d, paid] of [['ANNUAL', 'Annual leave', 21, 1], ['SICK', 'Sick leave', 14, 1], ['MATERNITY', 'Maternity leave', 90, 1], ['PATERNITY', 'Paternity leave', 14, 1],
+    ['COMPASS', 'Compassionate leave', 5, 1], ['UNPAID', 'Unpaid leave', 0, 0]])
+    await db.run('INSERT INTO leave_types(code,name,days_per_year,paid) VALUES(?,?,?,?)', [c, n, d, paid]);
+  const T = async c => db.val('SELECT id FROM leave_types WHERE code=?', [c]);
+  const E = async n => db.val('SELECT id FROM employees WHERE no=?', [n]);
+  const L = [['E001', 'ANNUAL', '2026-09-14', '2026-09-18', 5, 'approved', 'Family visit'], ['E002', 'SICK', '2026-10-05', '2026-10-06', 2, 'approved', 'Clinic'],
+    ['E004', 'ANNUAL', '2026-12-21', '2026-12-31', 7, 'pending', 'Year-end break'], ['E003', 'COMPASS', '2026-11-09', '2026-11-10', 2, 'pending', 'Family bereavement'],
+    ['E005', 'ANNUAL', '2026-11-23', '2026-11-27', 5, 'rejected', 'Peak dispatch period']];
+  for (const [n, t, a, b, d, st, why] of L)
+    await db.run('INSERT INTO leave_requests(employee_id,type_id,start_date,end_date,days,reason,status,created_by,created_at,decided_by,decided_at,decision_note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      [await E(n), await T(t), a, b, d, why, st, n.toLowerCase(), '2026-08-30 09:00:00', st === 'pending' ? null : 'hr1', st === 'pending' ? null : '2026-09-01 10:00:00', st === 'rejected' ? 'Cannot release staff in peak period' : null]);
+  const e6 = await db.get("SELECT * FROM employees WHERE no='E006'");
+  await db.run('INSERT INTO pay_changes(employee_id,old_basic,old_allowances,new_basic,new_allowances,effective,reason,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+    [e6.id, e6.basic, e6.allowances, 6600000, e6.allowances, '2026-12-01', 'Annual review: supervisor grade', 'hr1', '2026-11-05 11:00:00']);
+  // one documented override: the owner (a super user) approves a journal he prepared himself
+  const owner = await db.get("SELECT * FROM users WHERE username='owner1'");
+  CLOCK.t = '2026-11-06 17:00:00';
+  const mj = await S.createMj(db, owner, '2026-10-31', 'Accrue November audit fee (owner correction)', [['6200', toCents(45_000), 0, 'Audit fee accrual'], ['2300', 0, toCents(45_000), 'Audit fee accrual']]);
+  await C.tx(db, () => S.approve(db, 'mj', mj, owner, { override_reason: 'Owner correcting an omitted accrual before the auditors arrive; accountant on leave' }));
+  CLOCK.t = null;
 }
 
 module.exports = { COA, PW, build, runDemo, rng };

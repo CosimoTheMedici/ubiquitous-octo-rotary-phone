@@ -120,7 +120,7 @@ test('A04', 'Document-to-ledger agreement', 'Integrity', 'Every posted document 
     if (kind === 'bill' && num((await jl(d.journal_id, '2000')).c) !== d.total) out.push([ref, `${d.no}: payables credit differs from bill total`, 'High']);
     if (kind === 'sale' && num((await jl(d.journal_id, '1100')).d) !== d.total) out.push([ref, `${d.no}: receivable debit differs from invoice total`, 'High']);
     if (kind === 'payment') {
-      const code = (await db.val('SELECT code FROM accounts WHERE id=?', [d.bank_account_id])) === '1000' ? '1000' : '1010';
+      const code = await db.val('SELECT code FROM accounts WHERE id=?', [d.bank_account_id]);
       const x = await jl(d.journal_id, code);
       if (num(d.kind === 'receipt' ? x.d : x.c) !== d.amount) out.push([ref, `${d.no}: cash/bank line differs from payment amount`, 'High']);
     }
@@ -409,6 +409,23 @@ test('E04', 'Stale and reversed documents', 'Fraud indicators', 'Documents pendi
     let reason = null; try { reason = JSON.parse(r.detail).reason; } catch (_) { /* ignore */ }
     out.push([`void ${r.id}`, `${r.usr} voided ${r.entity} #${r.entity_id} on ${r.ts}: ${reason}`, 'Medium']);
   }
+  return out;
+});
+
+test('B05', 'Super-user overrides', 'Authorisation', 'Every time an owner or super user overrode a segregation-of-duties, role or limit control, with the reason given. Each is reported for review.', 'Medium', async db => {
+  const out = [];
+  for (const r of await db.all('SELECT * FROM overrides ORDER BY id'))
+    out.push([`override ${r.id}`, `${r.usr} overrode the ${r.rule} control on ${r.action} (${r.entity} #${r.entity_id}) at ${r.ts}. Reason: ${r.reason}`, 'Medium']);
+  return out;
+});
+test('B06', 'Super rights and staff-record access', 'Authorisation', 'Lists active users holding super (override) rights, active logins of employees who have left, and users with no employee link who can open payslips.', 'Medium', async db => {
+  const out = [];
+  for (const u of await db.all('SELECT username, role FROM users WHERE active=1 AND super=1'))
+    out.push([`super ${u.username}`, `${u.username} (${u.role}) holds super rights and can override controls. Confirm this is still intended.`, 'Low']);
+  for (const u of await db.all('SELECT u.username FROM users u JOIN employees e ON e.id=u.employee_id WHERE u.active=1 AND e.active=0'))
+    out.push([`leaver ${u.username}`, `${u.username} is still active although the employee has left`, 'High']);
+  for (const r of await db.all("SELECT usr, COUNT(*) n FROM audit_log WHERE action IN ('payslip.view','p9.view') GROUP BY usr HAVING COUNT(*) > 50"))
+    out.push([`payslip views ${r.usr}`, `${r.usr} opened ${r.n} payslips/P9s belonging to other staff`, 'Medium']);
   return out;
 });
 

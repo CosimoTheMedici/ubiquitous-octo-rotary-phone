@@ -55,6 +55,8 @@ module.exports = function (api) {
     return await req.db.get('SELECT * FROM audit_findings WHERE id=?', [req.params.id]);
   }, ROLES));
 
+  api.get('/audit/overrides', h(async (req) => ({ rows: rowsOf(await req.db.all('SELECT * FROM overrides ORDER BY id DESC LIMIT 500')) }), ['auditor', 'admin', 'owner', 'manager']));
+
   api.get('/audit/log', h(async (req) => {
     const db = req.db;
     let q = 'SELECT id, ts, usr AS user, action, entity, entity_id, detail, prev_hash, hash FROM audit_log WHERE 1=1'; const a = [];
