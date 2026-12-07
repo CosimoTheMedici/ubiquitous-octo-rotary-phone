@@ -10,7 +10,7 @@ require('dotenv').config({ quiet: true });
 const core = require('./core');
 const IC = require('./integrations/core');
 const seed = require('./seed');
-const BASE = process.env.BASE || 'http://127.0.0.1:4000';
+const BASE = "https://ubiquitous-octo-rotary-phone.onrender.com" || 'http://127.0.0.1:4000';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 class Client {
@@ -57,7 +57,17 @@ async function main() {
     if (r.status === 200) sent++;
   }
   say(`eTIMS: ${sent} invoices queued for KRA, ${keep.length} left pending for practice`);
-  ok(await admin.put('/api/integrations/etims', { config: { auto_submit: true } }), 'etims auto');
+  //ok(await admin.put('/api/integrations/etims', { config: { auto_submit: true } }), 'etims auto');
+  ok(await admin.put('/api/integrations/etims', { 
+  mode: 'simulator', 
+  enabled: true, 
+  config: { 
+    auto_submit: false,
+    tin: 'P000000000A', 
+    device_serial: 'SIM-DEVICE-001', 
+    bhf_id: '00' 
+  } 
+}), 'etims cfg');
   // a failing KRA gateway: three 503s show retry/backoff in the outbox before the invoice finally goes through
   await fetch(`${BASE}/sim/etims/_fail`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ n: 3 }) });
   await acct.post('/api/integrations/etims/submit', { doc_type: 'sale', doc_id: keep[0] });
@@ -78,6 +88,7 @@ async function main() {
   const pend = await q("SELECT id FROM payments WHERE status='pending' AND created_by='integration' AND kind='receipt' ORDER BY id");
   for (const p of pend.slice(0, 2)) await acct.post(`/api/docs/payment/${p.id}/approve`);
   say(`M-Pesa STK: ${stkIds.length} requests (1 cancelled by customer); ${pend.length} pending receipts, 2 approved`);
+  console.log("here2")
 
   const sim = (ref, amt, msisdn = '254711000111', name = 'JANE') => fetch(`${BASE}/sim/mpesa/mpesa/c2b/v1/simulate`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sim-x' },
@@ -92,6 +103,7 @@ async function main() {
     await acct.post(`/api/integrations/mpesa/c2b/${un.json.rows[0].id}/allocate`, { customer_id: open[8].customer_id, sale_id: open[8].id });
   }
   say('M-Pesa paybill: 3 auto-matched by invoice number, 1 allocated manually, 1 left unallocated');
+  console.log("here3")
 
   const pays = await q("SELECT id FROM payments WHERE kind='supplier' AND status='posted' AND MOD(amount,100)=0 ORDER BY id DESC LIMIT 3");
   for (const p of pays.slice(0, 2)) await mgr.post('/api/integrations/mpesa/b2c', { payment_id: p.id, phone: '0722000111' });
