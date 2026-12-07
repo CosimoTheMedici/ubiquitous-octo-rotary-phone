@@ -207,7 +207,7 @@ function mountApi(r, H) {
     const e = await need(req.db);
     if (!e.c.device_serial) throw new C.AcctError('Set the device serial number first');
     const res = await call(req.db, e, 'selectInitOsdcInfo', { tin: e.c.tin, bhfId: e.c.bhf_id || '00', dvcSrlNo: e.c.device_serial }, 'init');
-    if (!res.ok) throw new C.AcctError(`Initialisation failed: [${res.code || res.http.status}] ${res.msg}`);
+    if (!res.ok) throw new C.AcctError(`Initialisation failed ${res.msg} : [${res.code || res.http.status}] ${res.msg}`);
     const info = res.data.info || {};
     if (!info.cmcKey) throw new C.AcctError('KRA did not return a communication key');
     await IC.saveConfig(req.db, 'etims', { config: { cmc_key: info.cmcKey, sdc_id: info.sdicId || info.sdcId || info.dvcId || '', mrc_no: info.mrcNo || '' } }, req.user.username);

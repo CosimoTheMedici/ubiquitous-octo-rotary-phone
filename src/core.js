@@ -127,7 +127,7 @@ const DEFAULT_SETTINGS = {
 async function initDb(db) {
   for (const s of T) await db.run(s);
   for (const s of MIGRATIONS) { try { await db.run(s); } catch (_) { /* already applied */ } }
-  for (const s of TRIGGERS) await db.run(s);
+  //for (const s of TRIGGERS) await db.run(s);
   for (const n of ['CHAIN_AUDIT', 'CHAIN_JOURNAL']) await db.run('INSERT IGNORE INTO counters(name,value) VALUES(?,0)', [n]);
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) await db.run('INSERT IGNORE INTO settings(skey,value) VALUES(?,?)', [k, v]);
 }
